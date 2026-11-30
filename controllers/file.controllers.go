@@ -3,54 +3,74 @@ package controllers
 import (
 	"FUS/models"
 	"FUS/utils"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 const uploadDir = "./uploads"
+const maxFileSize = 100 * 1024 * 1024 // 100MB
 
 func UploadFile(c *gin.Context) {
 	userId, exists := c.Get("userId")
-
 	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Could not get user id"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
 		return
 	}
 
 	var user models.User
-	if err := utils.DB.Find(&user, userId).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not fetch user"})
+	if err := utils.DB.First(&user, userId).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
+			return
+		}
+
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not fetch user"})
 		return
 	}
 
-	// retrieve the file
 	file, err := c.FormFile("file")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "No file provided"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no file provided"})
 		return
 	}
 
-	// validate file size
-	file_size_mb := file.Size / (1024 * 1024)
-	if file_size_mb > 100 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "file too large! limit is 100MB"})
+	if file.Size > maxFileSize {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "file too large, limit is 100MB"})
 		return
 	}
 
 	filename := filepath.Base(file.Filename)
-	useDir := filepath.Join(uploadDir, user.Username)
-	if err := os.MkdirAll(useDir, 0755); err != nil {
+	if filename == "." || filename == ".." || filename == string(filepath.Separator) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid filename"})
+		return
+	}
+
+	userDir := filepath.Join(uploadDir, user.Username)
+	if err := os.MkdirAll(userDir, 0755); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create user directory"})
 		return
 	}
 
-	dst := filepath.Join(uploadDir, user.Username, filename)
+	dst := filepath.Join(userDir, filename)
+
+	// Optional but recommended:
+	// Prevent accidentally overwriting an existing file with the same name.
+	if _, err := os.Stat(dst); err == nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "file already exists"})
+		return
+	} else if !os.IsNotExist(err) {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to check file"})
+		return
+	}
+
 	if err := c.SaveUploadedFile(file, dst); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save the file"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save file"})
 		return
 	}
 
@@ -62,27 +82,24 @@ func UploadFile(c *gin.Context) {
 	}
 
 	if err := utils.DB.Create(&fileModel).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create file instance"})
+		// If DB insert fails, remove the saved file from disk.
+		_ = os.Remove(dst)
+
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create file record"})
 		return
 	}
 
 	c.JSON(http.StatusCreated, gin.H{
-		"message": "file uploaded successfully",
-		"url":     fmt.Sprintf("/file/%s", file.Filename),
+		"message":  "file uploaded successfully",
+		"fileName": filename,
+		"url":      fmt.Sprintf("/files/%s", filename),
 	})
 }
 
 func ListFiles(c *gin.Context) {
 	userId, exists := c.Get("userId")
-
 	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Could not get user id"})
-		return
-	}
-
-	var user models.User
-	if err := utils.DB.Find(&user, userId).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not fetch user"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
 		return
 	}
 
@@ -97,57 +114,80 @@ func ListFiles(c *gin.Context) {
 
 func GetFiles(c *gin.Context) {
 	userId, exists := c.Get("userId")
-
 	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Could not get user id"})
-		return
-	}
-
-	var user models.User
-	if err := utils.DB.Find(&user, userId).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not fetch user"})
-		return
-	}
-
-	filename := c.Param("filename")
-	filepath := filepath.Join(uploadDir, user.Username, filename)
-	if _, err := os.Stat(filepath); os.IsNotExist(err) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "file not found"})
-		return
-	}
-
-	c.File(filepath)
-}
-
-func DeleteFiles(c *gin.Context) {
-	userId, exists := c.Get("userId")
-
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Could not get user id"})
-		return
-	}
-
-	var user models.User
-	if err := utils.DB.Find(&user, userId).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not fetch user"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
 		return
 	}
 
 	filename := filepath.Base(c.Param("filename"))
+	if filename == "." || filename == ".." || filename == string(filepath.Separator) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid filename"})
+		return
+	}
+
 	var fileRecord models.File
-	if err := utils.DB.Where("user_if = ? AND filename = ?", user.ID, filename).First(&fileRecord).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "file not found"})
+	if err := utils.DB.
+		Where("user_id = ? AND file_name = ?", userId, filename).
+		First(&fileRecord).Error; err != nil {
+
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "file not found"})
+			return
+		}
+
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch file"})
 		return
 	}
 
-	// delete it from my system
-	filepath := filepath.Join(uploadDir, user.Username, filename)
-	if err := os.Remove(filepath); err != nil && !os.IsNotExist(err) {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete file from the disk"})
+	filePath := fileRecord.Path
+
+	if _, err := os.Stat(filePath); err != nil {
+		if os.IsNotExist(err) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "file not found on disk"})
+			return
+		}
+
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to access file"})
 		return
 	}
 
-	// delete from db
+	c.File(filePath)
+}
+
+func DeleteFiles(c *gin.Context) {
+	userId, exists := c.Get("userId")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
+		return
+	}
+
+	filename := filepath.Base(c.Param("filename"))
+	if filename == "." || filename == ".." || filename == string(filepath.Separator) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid filename"})
+		return
+	}
+
+	var fileRecord models.File
+	if err := utils.DB.
+		Where("user_id = ? AND file_name = ?", userId, filename).
+		First(&fileRecord).Error; err != nil {
+
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "file not found"})
+			return
+		}
+
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch file"})
+		return
+	}
+
+	filePath := fileRecord.Path
+
+	if err := os.Remove(filePath); err != nil && !os.IsNotExist(err) {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete file from disk"})
+		return
+	}
+
 	if err := utils.DB.Delete(&fileRecord).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete file from db"})
 		return
