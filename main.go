@@ -1,27 +1,33 @@
 package main
 
 import (
-	"FUS/utils"
-	"fmt"
 	"log"
 	"os"
+
+	"FUS/utils"
 
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 )
 
 func main() {
-	err := godotenv.Load()
-	if err != nil {
-		fmt.Println("Error loading .env:", err)
+	if err := godotenv.Load(); err != nil {
+		log.Fatalf("failed to load .env: %v", err)
 	}
-	PORT := os.Getenv("PORT")
-	fmt.Println("PORT value:", PORT)
 
-	utils.SetupDB()
-	app := gin.Default()
-	if err := app.Run(":" + PORT); err != nil {
-		log.Fatal(err)
+	if err := utils.SetupDB(); err != nil {
+		log.Fatalf("database setup failed: %v", err)
 	}
-	fmt.Println("hello from file upload system!")
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+
+	app := gin.Default()
+
+	log.Printf("starting server on :%s", port)
+	if err := app.Run(":" + port); err != nil {
+		log.Fatalf("server failed: %v", err)
+	}
 }
