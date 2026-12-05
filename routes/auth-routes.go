@@ -7,11 +7,14 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func AuthRoutes(app *gin.RouterGroup) {
-	authRoutes := app.Group("/auth")
+func AuthRoutes(router *gin.RouterGroup) {
+	auth := router.Group("/auth")
 
-	authRoutes.POST("/login", controllers.HandleLogin)
-	authRoutes.POST("/register", controllers.HandleRegister)
-	authRoutes.POST("/logout", middleware.AuthRequired, controllers.HandleLogout)
-	authRoutes.GET("/me", middleware.AuthRequired, controllers.GetUser)
+	// Public
+	auth.POST("/login", controllers.HandleLogin)
+	auth.POST("/register", controllers.HandleRegister)
+
+	// Protected
+	auth.POST("/logout", middleware.AuthRequired, controllers.HandleLogout)
+	auth.GET("/me", middleware.AuthRequired, controllers.GetUser)
 }
