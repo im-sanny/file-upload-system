@@ -45,8 +45,8 @@ func HandleLogin(c *gin.Context) {
 		60*60*24*7,
 		"/",
 		"localhost",
-		true,   // secure flag
-		true,   // httpOnly
+		true, // secure flag
+		true, // httpOnly
 	)
 
 	c.JSON(http.StatusOK, gin.H{
